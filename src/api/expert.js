@@ -87,3 +87,10 @@ export function getImportRecords(params) {
     params
   })
 }
+
+export function getImportResult(taskId) {
+  return request({
+    url: `/experts/import/result/${taskId}`,
+    method: 'get'
+  })
+}

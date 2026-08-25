@@ -15,7 +15,7 @@
         <el-form-item label="技术类型">
           <el-select v-model="queryParams.technicalType" placeholder="请选择" clearable>
             <el-option
-              v-for="item in dictOptions.technicalTypeOptions"
+              v-for="item in filteredTechnicalOptions"
               :key="item.dictCode"
               :label="item.dictValue"
               :value="item.dictCode"
@@ -46,6 +46,7 @@
       <div class="table-header">
         <el-button type="primary" icon="el-icon-s-promotion" @click="handleExtract">随机抽取</el-button>
         <el-button type="success" icon="el-icon-plus" @click="handleAdd">新增专家</el-button>
+        <el-button type="warning" icon="el-icon-upload2" @click="handleImport">导入专家</el-button>
       </div>
 
       <el-table
@@ -145,7 +146,7 @@
         <el-form-item label="技术类型" prop="technicalType">
           <el-select v-model="editForm.technicalType" placeholder="请选择" style="width: 100%">
             <el-option
-              v-for="item in dictOptions.technicalTypeOptions"
+              v-for="item in editFilteredTechnicalOptions"
               :key="item.dictCode"
               :label="item.dictValue"
               :value="item.dictCode"
@@ -171,6 +172,38 @@
         <el-button type="primary" :loading="editLoading" @click="submitEdit">确定</el-button>
       </div>
     </el-dialog>
+
+    <!-- 导入弹窗 -->
+    <el-dialog title="导入专家" :visible.sync="importVisible" width="500px" :close-on-click-modal="false">
+      <div class="import-content">
+        <div class="import-tip">
+          <p>请按照模板格式上传 Excel 文件</p>
+          <el-button type="text" icon="el-icon-download" @click="handleDownloadTemplate">下载模板</el-button>
+        </div>
+        <el-upload
+          ref="uploadRef"
+          drag
+          :auto-upload="false"
+          :limit="1"
+          accept=".xlsx,.xls"
+          :on-change="handleFileChange"
+          :on-remove="handleFileRemove"
+          :file-list="fileList"
+        >
+          <i class="el-icon-upload" />
+          <div class="el-upload__text">将文件拖到此处，或<em>点击上传</em></div>
+          <div class="el-upload__tip" slot="tip">仅支持 .xlsx / .xls 格式</div>
+        </el-upload>
+        <div v-if="importLoading" class="import-progress">
+          <el-progress :percentage="100" :indeterminate="true" />
+          <p>{{ uploadProgress }}</p>
+        </div>
+      </div>
+      <div slot="footer">
+        <el-button @click="importVisible = false" :disabled="importLoading">取消</el-button>
+        <el-button type="primary" :loading="importLoading" :disabled="!importFile" @click="submitImport">开始导入</el-button>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -179,11 +212,24 @@ import {
   getExpertPage,
   extractExperts,
   updateExpert,
-  deleteExpert
+  deleteExpert,
+  importExperts,
+  downloadImportTemplate,
+  getImportResult
 } from '@/api/expert'
 import { getDictByType } from '@/api/dict'
 import Pagination from '@/components/Pagination'
 import { downloadExcel } from '@/utils/download'
+
+// 申报类型 → 技术类型 映射关系
+const TECH_MAP = {
+  medical: ['临床医学', '基础医学', '药学', '护理学'],
+  education: ['教育学', '艺术学'],
+  engineering: ['计算机科学', '土木工程', '机械工程'],
+  economic: ['经济学', '金融学'],
+  agriculture: ['农学'],
+  culture: ['艺术学']
+}
 
 export default {
   name: 'ExpertInfo',
@@ -207,6 +253,10 @@ export default {
         technicalTypeOptions: [],
         levelOptions: []
       },
+      // 根据申报类型动态过滤后的技术类型选项（筛选表单）
+      filteredTechnicalOptions: [],
+      // 根据申报类型动态过滤后的技术类型选项（编辑弹窗）
+      editFilteredTechnicalOptions: [],
       selectedRows: [],
       extractVisible: false,
       extractResult: {
@@ -230,7 +280,37 @@ export default {
           { required: true, message: '请输入联系方式', trigger: 'blur' },
           { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }
         ]
+      },
+      importVisible: false,
+      importFile: null,
+      fileList: [],
+      importLoading: false,
+      uploadProgress: '',
+      pollingTimer: null
+    }
+  },
+  watch: {
+    'queryParams.applyType'(newVal) {
+      if (newVal) {
+        const allowedLabels = TECH_MAP[newVal] || []
+        this.filteredTechnicalOptions = this.dictOptions.technicalTypeOptions.filter(
+          item => allowedLabels.includes(item.dictValue)
+        )
+      } else {
+        this.filteredTechnicalOptions = []
       }
+      this.queryParams.technicalType = undefined
+    },
+    'editForm.applyType'(newVal) {
+      if (newVal) {
+        const allowedLabels = TECH_MAP[newVal] || []
+        this.editFilteredTechnicalOptions = this.dictOptions.technicalTypeOptions.filter(
+          item => allowedLabels.includes(item.dictValue)
+        )
+      } else {
+        this.editFilteredTechnicalOptions = []
+      }
+      this.editForm.technicalType = ''
     }
   },
   created() {
@@ -328,6 +408,11 @@ export default {
     handleEdit(row) {
       this.editForm = { ...row }
       this.editVisible = true
+      // 根据当前申报类型初始化技术类型选项
+      const allowedLabels = TECH_MAP[this.editForm.applyType] || []
+      this.editFilteredTechnicalOptions = this.dictOptions.technicalTypeOptions.filter(
+        item => allowedLabels.includes(item.dictValue)
+      )
     },
     submitEdit() {
       this.$refs.editForm.validate(async valid => {
@@ -360,6 +445,115 @@ export default {
           // 错误提示已由 request.js 统一弹出，这里静默兜底
         }
       })
+    },
+    handleImport() {
+      this.importVisible = true
+      this.importFile = null
+      this.fileList = []
+      this.uploadProgress = ''
+    },
+    handleFileChange(file, fileList) {
+      this.importFile = file.raw
+      this.fileList = fileList
+    },
+    handleFileRemove() {
+      this.importFile = null
+      this.fileList = []
+    },
+    handleDownloadTemplate() {
+      downloadImportTemplate().then(res => {
+        const blob = new Blob([res], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        })
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = '专家导入模板.xlsx'
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(a.href)
+        this.$message.success('模板下载成功')
+      }).catch(() => {
+        this.$message.error('模板下载失败')
+      })
+    },
+    async submitImport() {
+      if (!this.importFile) {
+        this.$message.warning('请选择文件')
+        return
+      }
+      const formData = new FormData()
+      formData.append('file', this.importFile)
+      this.importLoading = true
+      this.uploadProgress = '正在上传文件...'
+      try {
+        const res = await importExperts(formData)
+        if (res.code === 200) {
+          const taskId = res.data
+          this.$message.success('任务已提交，后台正在导入...')
+          this.startPolling(taskId)
+        } else {
+          this.$message.error('提交任务失败: ' + res.msg)
+          this.importLoading = false
+        }
+      } catch (error) {
+        console.error('提交任务失败', error)
+        this.importLoading = false
+      }
+    },
+    startPolling(taskId) {
+      const maxRetries = 420
+      const intervalMs = 1000
+      let count = 0
+      this.pollingTimer = setInterval(async () => {
+        count++
+        try {
+          const res = await getImportResult(taskId)
+          const data = res.data
+          console.log(`第 ${count} 次轮询, status: ${data.status}`)
+          if (data.status === 'SUCCESS') {
+            clearInterval(this.pollingTimer)
+            this.pollingTimer = null
+            this.$message.success(
+              `导入完成！共 ${data.totalCount} 条，成功 ${data.successCount} 条，失败 ${data.failCount} 条`
+            )
+            console.log('导入结果详情:', data)
+            this.importLoading = false
+            this.importVisible = false
+            this.getList()
+            return
+          }
+          if (data.status === 'FAILED') {
+            clearInterval(this.pollingTimer)
+            this.pollingTimer = null
+            this.$message.error(`导入失败：${data.message}`)
+            this.importLoading = false
+            return
+          }
+          if (data.status === 'NOT_FOUND' || data.status === 'ERROR') {
+            clearInterval(this.pollingTimer)
+            this.pollingTimer = null
+            this.$message.warning(`查询异常：${data.message}`)
+            this.importLoading = false
+            return
+          }
+          this.uploadProgress = `导入中... (第 ${count} 次查询)`
+        } catch (error) {
+          console.error('轮询失败', error)
+        }
+        if (count >= maxRetries) {
+          clearInterval(this.pollingTimer)
+          this.pollingTimer = null
+          this.$message.warning('导入超时（2分钟），请稍后查看结果或联系管理员')
+          this.importLoading = false
+        }
+      }, intervalMs)
+    }
+  },
+  beforeDestroy() {
+    if (this.pollingTimer) {
+      clearInterval(this.pollingTimer)
+      this.pollingTimer = null
     }
   }
 }
@@ -376,5 +570,33 @@ export default {
 
 .cache-tip {
   margin-bottom: 15px;
+}
+
+.import-content {
+  padding: 10px 0;
+}
+
+.import-tip {
+  margin-bottom: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.import-tip p {
+  margin: 0;
+  color: #606266;
+  font-size: 14px;
+}
+
+.import-progress {
+  margin-top: 20px;
+  text-align: center;
+}
+
+.import-progress p {
+  margin-top: 10px;
+  color: #909399;
+  font-size: 13px;
 }
 </style>

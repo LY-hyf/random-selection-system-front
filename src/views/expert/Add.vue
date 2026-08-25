@@ -41,7 +41,7 @@
         <el-form-item label="技术类型" prop="technicalType">
           <el-select v-model="form.technicalType" placeholder="请选择技术类型" style="width: 100%">
             <el-option
-              v-for="item in dictOptions.technicalTypeOptions"
+              v-for="item in filteredTechnicalOptions"
               :key="item.dictCode"
               :label="item.dictValue"
               :value="item.dictCode"
@@ -74,6 +74,16 @@
 import { addExpert } from '@/api/expert'
 import { getDictByType } from '@/api/dict'
 
+// 申报类型 → 技术类型 映射关系
+const TECH_MAP = {
+  medical: ['临床医学', '基础医学', '药学', '护理学'],
+  education: ['教育学', '艺术学'],
+  engineering: ['计算机科学', '土木工程', '机械工程'],
+  economic: ['经济学', '金融学'],
+  agriculture: ['农学'],
+  culture: ['艺术学']
+}
+
 export default {
   name: 'ExpertAdd',
   data() {
@@ -95,6 +105,8 @@ export default {
         technicalTypeOptions: [],
         levelOptions: []
       },
+      // 根据申报类型动态过滤后的技术类型选项
+      filteredTechnicalOptions: [],
       rules: {
         name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
         birthday: [{ required: true, message: '请选择出生年月', trigger: 'change' }],
@@ -108,6 +120,19 @@ export default {
           { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }
         ]
       }
+    }
+  },
+  watch: {
+    'form.applyType'(newVal) {
+      if (newVal) {
+        const allowedLabels = TECH_MAP[newVal] || []
+        this.filteredTechnicalOptions = this.dictOptions.technicalTypeOptions.filter(
+          item => allowedLabels.includes(item.dictValue)
+        )
+      } else {
+        this.filteredTechnicalOptions = []
+      }
+      this.form.technicalType = ''
     }
   },
   created() {

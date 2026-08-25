@@ -6,7 +6,7 @@ import { getToken } from '@/utils/auth'
 
 const service = axios.create({
   baseURL: process.env.VUE_APP_BASE_API || '/api',
-  timeout: 30000
+  timeout: 480000
 })
 
 service.interceptors.request.use(
